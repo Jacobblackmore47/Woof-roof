@@ -1,0 +1,148 @@
+# Roof Woof • Jacob Blackmore
+# Put this file and Roof-Woof-iOS.zip side by side at the top level
+# of a private GitHub repository. Leave the ZIP intact.
+# No automatic triggers. Both workflows run from Start new build.
+#
+# FIRST RUN
+# Sign in at https://codemagic.io with GitHub. Select Add application,
+# connect only the game repository and use codemagic.yaml.
+# Run "1. Check Roof Woof" first. No Apple account is used by that job.
+# Check the simulator screenshot in Artifacts when a simulator is available.
+# The simulator .app is for a Mac simulator and cannot be installed on an iPhone.
+# Check the build allowance and any charges in your Codemagic plan before running.
+#
+# ONCE THE CHECK PASSES AND YOU HAVE PAID APPLE DEVELOPER MEMBERSHIP
+# 1. At https://developer.apple.com/account/resources/identifiers/list register
+#    the explicit iOS App ID uk.co.jacobblackmore.roofwoof if available.
+#    At https://appstoreconnect.apple.com/apps select + then New App.
+#    Choose iOS, Roof Woof, the same ID, and a unique SKU such as RW-IOS-001.
+#    If the ID is taken, change bundle_identifier below before running job 2.
+#    The project ID is updated on the build machine to match that setting.
+# 2. In App Store Connect, open Users and Access > Integrations > App Store
+#    Connect API. Enable API access if required and create a dedicated team key
+#    for Codemagic per https://docs.codemagic.io/yaml-code-signing/signing-ios/
+#    In Codemagic team settings, add it under Developer Portal integrations.
+#    Name the integration RoofWoof exactly. Keep all .p8 or .p12 files,
+#    passwords, keys and profiles out of GitHub, this file and chat.
+# 3. Codemagic team settings > codemagic.yaml settings > Code signing identities
+#    > iOS certificates. Use an existing Apple Distribution certificate if you
+#    have the matching private key. Otherwise use Generate certificate, choose
+#    Apple Distribution and RoofWoof, save the resulting certificate and its
+#    password securely, and add the certificate there if not already listed.
+# 4. At https://developer.apple.com/account/resources/profiles/list create an
+#    App Store Connect distribution profile using the same ID and certificate.
+#    In Codemagic > iOS provisioning profiles, fetch or upload that profile.
+# 5. Manually start "2. Upload to App Store Connect". Wait for processing.
+#    In App Store Connect > Apps > Roof Woof > TestFlight, answer any required
+#    compliance questions, create an Internal Testing group, add your Apple
+#    account and the build, then accept the invitation in TestFlight on iPhone.
+#    Public release is separate and still requires your submission and review.
+#
+# Documentation
+# https://docs.codemagic.io/yaml-quick-start/building-a-native-ios-app/
+# https://docs.codemagic.io/yaml-publishing/app-store-connect/
+# https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/
+
+workflows:
+  simulator:
+    name: 1. Check Roof Woof
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: latest
+    scripts:
+      - name: Unpack the iPhone project
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          unzip -q -o Roof-Woof-iOS.zip 'Roof-Woof-iOS/RoofWoof/*' 'Roof-Woof-iOS/RoofWoof.xcodeproj/*'
+          test -f Roof-Woof-iOS/RoofWoof.xcodeproj/project.pbxproj
+          test -s Roof-Woof-iOS/RoofWoof/Game/arcade.js
+      - name: Build on an Apple simulator without a paid developer team
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -project Roof-Woof-iOS/RoofWoof.xcodeproj \
+            -scheme RoofWoof -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$CM_BUILD_DIR/DerivedData" build
+          APP="DerivedData/Build/Products/Debug-iphonesimulator/RoofWoof.app"
+          test -s "$APP/Game/index.html"
+          test -s "$APP/Game/arcade.js"
+          test -s "$APP/Game/style.css"
+      - name: Launch on an available simulator and capture the start screen
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          python3 - <<'PY'
+          import json, os, re, subprocess, time
+          def sim(*args):
+              return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=180).strip()
+          runtimes = json.loads(sim("list","devices","available","--json"))["devices"]
+          phones = [(tuple(map(int,re.findall(r"[0-9]+",runtime))),d["udid"])
+                    for runtime,devices in runtimes.items() if ".iOS-" in runtime
+                    for d in devices if d["name"].startswith("iPhone") and d.get("isAvailable", True)]
+          if not phones:
+              print("Compilation complete. No iPhone simulator is installed to capture a screen.")
+          else:
+              device = max(phones)[1]
+              path = os.path.abspath("DerivedData/Build/Products/Debug-iphonesimulator/RoofWoof.app")
+              sim("bootstatus",device,"-b")
+              sim("install",device,path)
+              sim("launch",device,"uk.co.jacobblackmore.roofwoof")
+              time.sleep(5)
+              sim("io",device,"screenshot","Roof-Woof-Simulator.png")
+          PY
+    artifacts:
+      - Roof-Woof-Simulator.png
+      - DerivedData/Build/Products/Debug-iphonesimulator/RoofWoof.app
+
+  beta:
+    name: 2. Upload to App Store Connect
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    integrations:
+      app_store_connect: RoofWoof
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: uk.co.jacobblackmore.roofwoof
+    scripts:
+      - name: Unpack and set a new build number
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          unzip -q -o Roof-Woof-iOS.zip 'Roof-Woof-iOS/RoofWoof/*' 'Roof-Woof-iOS/RoofWoof.xcodeproj/*'
+          test -s Roof-Woof-iOS/RoofWoof/Game/arcade.js
+          python3 - <<'PY'
+          import os, pathlib, re
+          path = pathlib.Path("Roof-Woof-iOS/RoofWoof.xcodeproj/project.pbxproj")
+          build = str(int(os.environ["PROJECT_BUILD_NUMBER"]) + 1)
+          source, matches = re.subn(r"CURRENT_PROJECT_VERSION = [0-9]+;", "CURRENT_PROJECT_VERSION = " + build + ";",path.read_text())
+          assert matches == 2, "Check the Debug and Release build settings"
+          bundle = pathlib.Path("codemagic.yaml").read_text()
+          app_id = re.search(r"^        bundle_identifier: ([A-Za-z0-9.-]+)\s*$",bundle,re.MULTILINE)
+          assert app_id, "Check the iOS bundle identifier"
+          path.write_text(source.replace("uk.co.jacobblackmore.roofwoof",app_id[1]))
+          PY
+      - name: Apply the distribution profile
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/Roof-Woof-iOS"
+          xcode-project use-profiles
+      - name: Archive and export the iOS app
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcode-project build-ipa --project "$CM_BUILD_DIR/Roof-Woof-iOS/RoofWoof.xcodeproj" --scheme RoofWoof
+    artifacts:
+      - "**/build/ios/ipa/*.ipa"
+      - /tmp/xcodebuild_logs/*.log
+      - "**/build/ios/archive/*.xcarchive/dSYMs/*.dSYM"
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload only. Do not submit for external beta review or public release.
+        submit_to_testflight: false
+        submit_to_app_store: false
