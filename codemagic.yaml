@@ -7,7 +7,8 @@
 # Sign in at https://codemagic.io with GitHub. Select Add application,
 # connect only the game repository and use codemagic.yaml.
 # Run "1. Check Roof Woof" first. No Apple account is used by that job.
-# Check the simulator screenshot in Artifacts when a simulator is available.
+# A passing check requires the menu to load and the screenshot to show game colours.
+# Open the artifacts ZIP for the screenshot and check report.
 # The simulator .app is for a Mac simulator and cannot be installed on an iPhone.
 # Check the build allowance and any charges in your Codemagic plan before running.
 #
@@ -55,7 +56,7 @@ workflows:
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          unzip -q -o Roof-Woof-iOS.zip 'Roof-Woof-iOS/RoofWoof/*' 'Roof-Woof-iOS/RoofWoof.xcodeproj/*'
+          unzip -q -o Roof-Woof-iOS.zip 'Roof-Woof-iOS/RoofWoof/*' 'Roof-Woof-iOS/RoofWoof.xcodeproj/*' 'Roof-Woof-iOS/Checks/simulator.py'
           test -f Roof-Woof-iOS/RoofWoof.xcodeproj/project.pbxproj
           test -s Roof-Woof-iOS/RoofWoof/Game/arcade.js
       - name: Build on an Apple simulator without a paid developer team
@@ -70,50 +71,15 @@ workflows:
           test -s "$APP/Game/index.html"
           test -s "$APP/Game/arcade.js"
           test -s "$APP/Game/style.css"
-      - name: Launch Roof Woof and capture the primary display
+      - name: Verify the Roof Woof menu and save the simulator screenshot
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          python3 - <<'PY'
-          import json, os, re, subprocess, time
-          def sim(*args):
-              return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=180).strip()
-          def capture_screen(device):
-              filename = "Roof-Woof-Simulator.png"
-              command = ["xcrun", "simctl", "io", device, "screenshot"]
-              result = subprocess.run([*command, filename], capture_output=True, text=True, timeout=60)
-              if result.returncode:
-                  # Some iPhones expose multiple displays. Only the exact (primary) label
-                  # identifies the main screen. It may be listed after (primary-1).
-                  log = result.stderr + "\n" + result.stdout
-                  primary = re.search(r"(?m)^[ \t]*--display=(\d+)[ \t]+[^\r\n]*\(primary\)", log)
-                  if not primary:
-                      print(log, flush=True)
-                      result.check_returncode()
-                  display = "--display=" + primary[1]
-                  print("Capturing primary simulator display", display, flush=True)
-                  subprocess.run([*command, display, filename], check=True, timeout=60)
-              with open(filename, "rb") as image:
-                  if image.read(8) != b"\x89PNG\r\n\x1a\n":
-                      raise RuntimeError("The simulator did not return a PNG screenshot.")
-              print("Saved", filename, flush=True)
-          runtimes = json.loads(sim("list","devices","available","--json"))["devices"]
-          phones = [(tuple(map(int,re.findall(r"[0-9]+",runtime))),d["udid"])
-                    for runtime,devices in runtimes.items() if ".iOS-" in runtime
-                    for d in devices if d["name"].startswith("iPhone") and d.get("isAvailable", True)]
-          if not phones:
-              print("Compilation complete. No iPhone simulator is installed to capture a screen.")
-          else:
-              device = max(phones)[1]
-              path = os.path.abspath("DerivedData/Build/Products/Debug-iphonesimulator/RoofWoof.app")
-              sim("bootstatus",device,"-b")
-              sim("install",device,path)
-              sim("launch",device,"uk.co.jacobblackmore.roofwoof")
-              time.sleep(5)
-              capture_screen(device)
-          PY
+          python3 Roof-Woof-iOS/Checks/simulator.py
     artifacts:
       - Roof-Woof-Simulator.png
+      - Roof-Woof-Check.txt
+      - Roof-Woof-Diagnostic.png
       - DerivedData/Build/Products/Debug-iphonesimulator/RoofWoof.app
 
   beta:
